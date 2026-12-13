@@ -3025,13 +3025,6 @@
     const suma = napisane ? Number(napisane.replace(',', '.')) : vypocitane;
     if (suma === null || !Number.isFinite(suma) || suma < 0) return;
 
-    // Spotreba sa zamrazí z dnešných cien — spätne by sa počítala
-    // z budúcich a marcový nákup by sa menil. Keď si sumu prepísala,
-    // posunie sa v rovnakom pomere, nech k sebe sedia. Keď sa nedalo
-    // dopočítať nič, ostane prázdna — nie nula.
-    const pomer = vypocitane ? suma / vypocitane : 1;
-    const spotreba = zoznam && zoznam.spotreba
-      ? Math.round(zoznam.spotreba * pomer * 100) / 100 : null;
     try {
       await apiFetch('/api/admin/receptar?co=nakup', {
         method: 'POST',
@@ -3039,7 +3032,6 @@
         body: JSON.stringify({
           day: den,
           amount: suma,
-          consumption: spotreba,
           note: popisZoznamu(z) + (napisane ? '' : ' — vypočítaná suma, nie z bločku'),
         }),
       });
@@ -3325,23 +3317,9 @@
     return `${n} zoznamov`;
   }
 
-  // Marža sa počíta zo SKUTOČNE minutého, keď je čo — zapísaný nákup má
-  // spotrebu zamrazenú z cien v deň nákupu. Keď zapísaná nie je, berie sa
-  // plán z nákupných zoznamov; a keď nie je ani ten, nie je z čoho a
-  // „prijaté mínus spotreba" je celé prijaté. Vždy sa povie, z čoho to je,
-  // nech sa nestane, že číslo vyzerá lepšie, než je.
-  function spotrebaMarze(d) {
-    return d.spotreba > 0 ? d.spotreba : d.planovana_spotreba;
-  }
-
-  function zdrojSpotreby(d) {
-    if (d.spotreba > 0) {
-      return 'zo zapísaných nákupov'
-        + (d.bez_spotreby ? ` (${nakupovText(d.bez_spotreby)} bez tohto údaju sa neráta)` : '');
-    }
-    if (d.planovana_spotreba > 0) return 'z nákupného zoznamu, zapísaný nákup ešte nie je';
-    return 'spotreba zatiaľ nie je z čoho spočítať';
-  }
+  // Peniaze hovoria o tom, čo naozaj prišlo a odišlo. Koľko z nakúpeného
+  // sa reálne minie a koľko ostane ako zásoba, patrí do Kalkulačky —
+  // tam sa to počíta z receptov a tam to dáva zmysel.
 
   function renderSuhrn(d) {
     const rozdiel = d.rozdiel > 0 ? `+${cisloSk(d.rozdiel)} €` : `${cisloSk(d.rozdiel)} €`;
@@ -3359,15 +3337,13 @@
         <tr><td>Nákup <span class="muted">(${zoznamovText(d.zoznamy.length)})</span></td>
             <td style="text-align:right">${ciastka(d.planovany_nakup)}</td>
             <td class="muted">celé balenia podľa nákupného zoznamu</td></tr>
-        <tr><td>Z toho sa naozaj minie</td>
-            <td style="text-align:right">${ciastka(d.planovana_spotreba)}</td>
-            <td class="muted">zvyšok balenia ostáva ako zásoba</td></tr>
         <tr><td>Reálny nákup <span class="muted">(${nakupovText(d.nakupov)})</span></td>
             <td style="text-align:right"><strong>${ciastka(d.minute)}</strong></td>
             <td class="muted">čo naozaj odišlo z peňaženky — zapisuje sa nižšie</td></tr>
-        <tr><td><strong>Prijaté mínus spotreba</strong></td>
-            <td style="text-align:right"><strong>${ciastka(eurZaokruhli(d.prijate - spotrebaMarze(d)))}</strong></td>
-            <td class="muted">bez réžie a bez práce · ${zdrojSpotreby(d)}</td></tr>
+        <tr><td><strong>Prijaté mínus nákup</strong></td>
+            <td style="text-align:right"><strong>${ciastka(eurZaokruhli(d.prijate - (d.minute || 0)))}</strong></td>
+            <td class="muted">bez réžie a bez práce · ${d.nakupov
+              ? 'zo zapísaných nákupov' : 'zapísaný nákup zatiaľ žiadny'}</td></tr>
       </tbody></table>
       ${d.zoznamy.length && d.nedopocitane.length ? `<p class="muted" style="margin:10px 0 0;font-size:.85rem">
         Nákup je spodná hranica — bez balenia alebo ceny sú:
@@ -3432,13 +3408,11 @@
       return;
     }
     el.innerHTML = `<table class="admin-table"><thead><tr>
-        <th>Dátum</th><th>Zaplatené</th><th>Z toho sa minie</th><th>Poznámka</th><th></th>
+        <th>Dátum</th><th>Zaplatené</th><th>Poznámka</th><th></th>
       </tr></thead><tbody>${nakupy.map((n) => `
         <tr>
           <td>${esc(n.day)}</td>
           <td><strong>${ciastka(Number(n.amount))}</strong></td>
-          <td class="muted">${n.consumption === null || n.consumption === undefined
-            ? '—' : ciastka(Number(n.consumption))}</td>
           <td class="muted">${esc(n.note || '')}</td>
           <td class="akcie"><button class="btn ghost sm zmazat"
             onclick="Admin.zmazNakup('${n.id}')">Zmazať</button></td>
@@ -3450,7 +3424,6 @@
     const suma = document.getElementById('nakSuma').value;
     if (!day) { nakupStav('Vyber dátum nákupu.', true); return; }
     if (suma === '' || Number(suma) < 0) { nakupStav('Zapíš, koľko si zaplatila.', true); return; }
-    const spotreba = document.getElementById('nakSpotreba').value;
     try {
       await apiFetch('/api/admin/receptar?co=nakup', {
         method: 'POST',
@@ -3458,13 +3431,10 @@
         body: JSON.stringify({
           day,
           amount: suma,
-          // Prázdne je prázdne, nie nula: nula by znamenala, že sa
-          // neminulo nič, a „prijaté mínus spotreba" by vyšlo lepšie.
-          consumption: spotreba === '' ? null : spotreba,
           note: document.getElementById('nakPozn').value.trim(),
         }),
       });
-      ['nakSuma', 'nakSpotreba', 'nakPozn'].forEach((id) => { document.getElementById(id).value = ''; });
+      ['nakSuma', 'nakPozn'].forEach((id) => { document.getElementById(id).value = ''; });
       // Až po prepočte: inak hláška tvrdí „zapísané", kým čísla hore ešte
       // ukazujú „Počítam…" a nedá sa poznať, či sa to naozaj premietlo.
       await zobrazPeniaze();

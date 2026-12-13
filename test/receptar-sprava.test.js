@@ -46,6 +46,30 @@ async function sReceptarom(t, fn) {
   await fn({ db: fake.db, zavolaj });
 }
 
+// Nákup zapísaný do iného mesiaca nesmie ovplyvniť tento. Hranica je
+// vrátane oboch krajných dní — nákup z prvého ani z posledného dňa
+// obdobia sa stratiť nesmie.
+test("do obdobia spadnú len nákupy z neho, aj tie z krajných dní", async (t) => {
+  await sReceptarom(t, async ({ db, zavolaj }) => {
+    [
+      ["2026-10-31", 50],   // predošlý mesiac
+      ["2026-11-01", 11],   // prvý deň obdobia
+      ["2026-11-30", 22],   // posledný deň obdobia
+      ["2026-12-01", 70],   // ďalší mesiac
+    ].forEach(([day, amount], i) => db.purchases.push({
+      id: "n" + i, day, amount, consumption: null, note: "",
+      created_at: new Date().toISOString(),
+    }));
+
+    const out = await zavolaj("GET", "/api/admin/receptar?od=2026-11-01&do=2026-11-30");
+    assert.equal(out.code, 200);
+    assert.equal(out.body.nakupov, 2, "nákupy z iných mesiacov sa nerátajú");
+    assert.equal(out.body.minute, 33, "11 + 22, nie 50 ani 70");
+    // Od najnovšieho — tak ich vidno aj v tabuľke nákupov.
+    assert.deepEqual(out.body.nakupy.map((n) => n.day), ["2026-11-30", "2026-11-01"]);
+  });
+});
+
 test("objednávky v Peniazoch idú od najnovšej, v rámci dňa podľa čísla", async (t) => {
   await sReceptarom(t, async ({ db, zavolaj }) => {
     // Zámerne v neporiadku, ako ich vráti databáza bez zoradenia.

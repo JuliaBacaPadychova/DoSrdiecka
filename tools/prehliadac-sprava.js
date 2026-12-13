@@ -135,7 +135,13 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   for (const [co, re] of kontroly) console.log((re.test(text.replace(/\s+/g, ' ')) ? '  OK   ' : '  CHYBA') + '  ' + co);
   await page.screenshot({ path: path.join(VYSTUP, 'recepty.png'), fullPage: false });
 
-  const ok = (co, podmienka) => console.log((podmienka ? '  OK   ' : '  CHYBA') + '  ' + co);
+  // Zlyhaná kontrola musí byť vidieť aj na návratovom kóde, nielen
+  // v riadku, ktorý nikto nečíta. Inak skript „prejde" aj rozbitý.
+  let chyb = 0;
+  const ok = (co, podmienka) => {
+    if (!podmienka) chyb += 1;
+    console.log((podmienka ? '  OK   ' : '  CHYBA') + '  ' + co);
+  };
 
   console.log('\nHANDOFF DO KALKULAČKY:');
   await page.click('button:has-text("Poslať do kalkulačky")');
@@ -1007,8 +1013,9 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   ok('ale suma z bločku ostala zapísaná (' + (nakupZoZoznamu && nakupZoZoznamu.amount) + ' €)',
     !!nakupZoZoznamu && Number(nakupZoZoznamu.amount) === 103.2);
   ok('aj s dátumom zo zoznamu', nakupZoZoznamu && nakupZoZoznamu.day === '2027-06-12');
-  ok('a so zamrazenou spotrebou, nie prázdnou',
-    nakupZoZoznamu && nakupZoZoznamu.consumption !== null && Number(nakupZoZoznamu.consumption) > 0);
+  ok('zapíše sa len suma — spotreba patrí do Kalkulačky, nie do Peňazí',
+    nakupZoZoznamu && (nakupZoZoznamu.consumption === null
+      || nakupZoZoznamu.consumption === undefined));
 
   await page.click('button[data-tab="peniaze"]');
   await page.waitForTimeout(400);
@@ -1103,7 +1110,8 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   const bezCien = db.purchases.find((n) => /bez cien/.test(n.note || ''));
   ok('suma z bločku sa aj tak zapíše (' + (bezCien && bezCien.amount) + ' €)',
     !!bezCien && Number(bezCien.amount) === 48.3);
-  ok('spotreba ostane prázdna, keď sa nedá dopočítať', bezCien && bezCien.consumption === null);
+  ok('zapíše sa len zaplatená suma — spotreba do Peňazí nepatrí',
+    bezCien && (bezCien.consumption === null || bezCien.consumption === undefined));
 
   db.ingredients.forEach((i, idx) => { [i.pack_price, i.pack_size] = povodneCeny[idx]; });
   page.removeAllListeners('dialog');
@@ -1122,7 +1130,8 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
     && !/Počítam/.test(document.getElementById('penSuhrn').textContent), { timeout: 5000 });
   const rucny = db.purchases.find((n) => n.note === 'maslo navyše');
   ok('ručne zapísaný nákup sa uložil', !!rucny && Number(rucny.amount) === 12.5);
-  ok('bez spotreby ostane prázdna, nie nula', rucny && rucny.consumption === null);
+  ok('ani ručne zapísaný nákup spotrebu nenesie',
+    rucny && (rucny.consumption === null || rucny.consumption === undefined));
   const poRucnom = (await page.textContent('#penSuhrn')).replace(/\s+/g, ' ');
   // Súčet sa neporovnáva s pevným číslom — pribúdajú ďalšie nákupy
   // a test by potom padal na vlastné dáta, nie na chybu.
@@ -1130,8 +1139,8 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   const cakane = Math.round(vJuni.reduce((x, n) => x + Number(n.amount), 0) * 100) / 100;
   ok(`súhrn sa prepočítal (${cakane} € z ${vJuni.length} nákupov)`,
     new RegExp(`Reálny nákup \\(${vJuni.length} \\S+\\) ${String(cakane).replace('.', ',')} €`).test(poRucnom));
-  ok('a povie, že jeden nákup nemá údaj o spotrebe',
-    /1 nákup bez tohto údaju sa neráta/.test(poRucnom));
+  ok('v Peniazoch nie je o spotrebe ani slovo', !/spotreb|sa minie/i.test(poRucnom),
+    poRucnom.slice(0, 120));
 
   console.log('\nPOMÔCKA PONÚKA DNI, NA KTORÉ JE OBJEDNANÉ:');
   await page.click('button[data-tab="kalkulacka"]');
@@ -1150,6 +1159,17 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   await page.waitForTimeout(800);
   ok('a dá sa z nich rovno počítať',
     !/Vyber termín/.test(await page.textContent('#kalVysledok')));
+  // Spotreba z Peňazí zmizla, ale v Kalkulačke má ostať — tam sa počíta
+  // z receptov a tam dáva zmysel. Treba na to termín, na ktorom naozaj
+  // nejaké kusy sú; prvý v ponuke môže mať nula.
+  const sKusmi = dniPomocky.findIndex((t) => !/ 0 ks$/.test(t));
+  if (sKusmi >= 0) {
+    await page.selectOption('#kalDay', { index: sKusmi });
+    await page.click('button:has-text("Spočítať z objednávok")');
+    await page.waitForTimeout(900);
+  }
+  ok('a spotreba v Kalkulačke ostáva',
+    /Spotreba \(čo sa minie\)/.test(await page.textContent('#kalVysledok')));
 
   console.log('\nPENIAZE: NÁKUP, SPOTREBA, REÁLNY NÁKUP:');
   await page.click('button[data-tab="peniaze"]');
@@ -1157,14 +1177,19 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   const riadkySuhrnu = await page.$$eval('#penSuhrn tbody tr',
     (rs) => rs.map((r) => r.children[0].textContent.replace(/\s+/g, ' ').trim()));
   const kde = (re) => riadkySuhrnu.findIndex((r) => re.test(r));
-  ok('poradie je Nákup → Z toho sa naozaj minie → Reálny nákup ('
+  ok('poradie je Nákup → Reálny nákup → Prijaté mínus nákup ('
     + riadkySuhrnu.slice(kde(/^Nákup/)).join(' / ') + ')',
-    kde(/^Nákup/) >= 0 && kde(/^Z toho/) === kde(/^Nákup/) + 1
-    && kde(/^Reálny nákup/) === kde(/^Z toho/) + 1);
+    kde(/^Nákup/) >= 0 && kde(/^Reálny nákup/) === kde(/^Nákup/) + 1
+    && kde(/^Prijaté mínus nákup/) === kde(/^Reálny nákup/) + 1);
   ok('„Plánovaný nákup" samostatne už nie je', kde(/^Plánovaný/) === -1);
+  ok('riadok o spotrebe v súhrne už nie je', kde(/^Z toho/) === -1);
   const penText = (await page.textContent('#penSuhrn')).replace(/\s+/g, ' ');
-  ok('pri marži sa povie, z čoho je spotreba počítaná',
-    /bez réžie a bez práce · (zo zapísaných nákupov|z nákupného zoznamu|spotreba zatiaľ)/.test(penText));
+  ok('marža sa počíta z reálneho nákupu',
+    /bez réžie a bez práce · (zo zapísaných nákupov|zapísaný nákup zatiaľ žiadny)/.test(penText));
+  const nakupyText = (await page.textContent('#nakupyList')).replace(/\s+/g, ' ');
+  ok('ani v tabuľke nákupov stĺpec o spotrebe nie je', !/sa minie/.test(nakupyText));
+  ok('a políčko na spotrebu zo zápisu nákupu zmizlo',
+    (await page.locator('#nakSpotreba').count()) === 0);
   ok('nula sa skloňuje ako päť, nie ako dva', !/\b0 (nákupy|zoznamy|objednávky)\b/.test(penText));
 
   console.log('\nPOLÍČKA SÚ NA PÍSANIE, NIE NA KLIKANIE ŠÍPKAMI:');
@@ -1187,7 +1212,7 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   // Nápoveda pod jedným políčkom dvíhala celú bunku nad ostatné.
   await page.click('button[data-tab="peniaze"]');
   await page.waitForTimeout(400);
-  const vrchy = await page.evaluate(() => ['nakDen', 'nakSuma', 'nakSpotreba', 'nakPozn']
+  const vrchy = await page.evaluate(() => ['nakDen', 'nakSuma', 'nakPozn']
     .map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top)));
   const rozptyl = Math.max(...vrchy) - Math.min(...vrchy);
   // Pole s dátumom je od prehliadača o pár pixelov vyššie, to nevadí.
@@ -1212,5 +1237,6 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   console.log('obrázky:', VYSTUP);
   console.log('chyby v prehliadači:', chyby.length ? chyby : 'žiadne');
   await browser.close();
-  process.exit(0);
+  console.log(chyb ? `\nZLYHALO KONTROL: ${chyb}` : '\nvšetky kontroly prešli');
+  process.exit(chyb ? 1 : 0);
 })().catch((e) => { console.error('ZLYHALO:', e.message); process.exit(1); });

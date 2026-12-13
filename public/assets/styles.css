@@ -201,6 +201,13 @@ footer a.mail:hover{color:var(--terra);border-bottom-color:var(--terra)}
 /* Výber výrobku: rolovací zoznam, počet hneď vedľa neho a tlačidlo.
    Predtým bol vypísaný celý sortiment a počet sa zadával na opačnom
    konci riadku, teda na druhej strane obrazovky. */
+/* Výber obdobia v Peniazoch. Dátumové políčko potrebuje asi 170 px a viac
+   mu netreba — v mriežke formulára sa rozťahovalo cez pol karty. */
+.obdobie{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.obdobie .pole{flex:none;width:190px}
+.obdobie .btn{flex:none;white-space:nowrap}
+@media(max-width:560px){.obdobie .pole{flex:1 1 150px;width:auto}}
+
 .opick{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:14px}
 /* Strop šírky je tu naschvál: na širokej obrazovke by sa výber roztiahol
    cez pol metra a počet kusov by skončil na druhom konci. */

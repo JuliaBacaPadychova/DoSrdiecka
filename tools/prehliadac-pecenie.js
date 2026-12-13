@@ -88,7 +88,13 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   page.on('pageerror', (e) => chyby.push('pageerror: ' + e.message));
   page.on('response', (r) => { if (r.status() >= 400 && r.url().includes('/api/')) chyby.push(r.status() + ' ' + r.url()); });
 
-  const ok = (co, podmienka) => console.log((podmienka ? '  OK   ' : '  CHYBA') + '  ' + co);
+  // Zlyhaná kontrola musí byť vidieť aj na návratovom kóde, nielen
+  // v riadku, ktorý nikto nečíta. Inak skript „prejde" aj rozbitý.
+  let chyb = 0;
+  const ok = (co, podmienka) => {
+    if (!podmienka) chyb += 1;
+    console.log((podmienka ? '  OK   ' : '  CHYBA') + '  ' + co);
+  };
 
   await page.goto(`http://localhost:${PORT}/admin/`, { waitUntil: 'networkidle' });
   await page.fill('#loginEmail', fake.adminCredentials.email);
@@ -191,5 +197,6 @@ const { startFakeSupabase } = require(path.join(REPO, 'test/fake-supabase.js'));
   console.log('\nobrázky:', VYSTUP);
   console.log('chyby v prehliadači:', chyby.length ? chyby : 'žiadne');
   await browser.close();
-  process.exit(0);
+  console.log(chyb ? `\nZLYHALO KONTROL: ${chyb}` : '\nvšetky kontroly prešli');
+  process.exit(chyb ? 1 : 0);
 })().catch((e) => { console.error('ZLYHALO:', e.message); process.exit(1); });
